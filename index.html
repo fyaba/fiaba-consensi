@@ -469,8 +469,7 @@ M25725 16840 c-77 -5 -167 -13 -200 -19 -33 -6 -100 -15 -150 -21 -49 -5 -124
 
   </div>
   <div class="piede">
-    <button class="btn btn-primario" onclick="avvia(false)">È la prima volta</button>
-    <button class="btn" onclick="avvia(true)">Non è la prima volta</button>
+    <button class="btn btn-primario" onclick="avvia()">Inizia</button>
   </div>
 </section>
 
@@ -487,7 +486,8 @@ M25725 16840 c-77 -5 -167 -13 -200 -19 -33 -6 -100 -15 -150 -21 -49 -5 -124
 
   <div class="campo"><label for="f-nome">Nome</label><input class="input" type="text" id="f-nome" autocomplete="given-name"></div>
   <div class="campo"><label for="f-cognome">Cognome</label><input class="input" type="text" id="f-cognome" autocomplete="family-name"></div>
-  <div id="campi-pieni">
+  <input hidden id="sito-web" type="text" autocomplete="off" tabindex="-1">
+  <div>
     <div class="campo"><label for="f-nascita">Data di nascita</label><input class="input" type="date" id="f-nascita" autocomplete="bday" min="1900-01-01"><span class="suggerimento" id="hint-nascita">gg / mm / aaaa</span></div>
     <div class="campo"><label for="f-luogo">Luogo di nascita</label><input class="input" type="text" id="f-luogo"></div>
     <div class="campo"><label for="f-indirizzo">Indirizzo</label><input class="input" type="text" id="f-indirizzo" autocomplete="street-address"></div>
@@ -771,7 +771,8 @@ M25725 16840 c-77 -5 -167 -13 -200 -19 -33 -6 -100 -15 -150 -21 -49 -5 -124
 <script src="https://cdn.jsdelivr.net/npm/signature_pad@4/dist/signature_pad.umd.min.js"></script>
 <script>
 const ENDPOINT="https://script.google.com/macros/s/AKfycbwUWtkhfrE-iW9QFyLfjRwM9yvTRJhm7ZjNjtEDJpNewDWhATNMaRHoVlGlv2XxxJ4C/exec";
-const TOKEN="99b9fb4c16df1867069ddc54fcaf3e43c8bd36766ad615117593b95aa27f84a";
+/* Nessun segreto qui: la pagina e' pubblica e tutto cio' che contiene lo legge chiunque.
+   L'autorizzazione dell'invio sta lato server (Apps Script). */
 /* Un codice per compilazione, uguale a ogni tentativo: se la risposta si perde
    ma il dato e' gia' salvato, il backend riconosce il codice e risponde ok
    senza riscrivere (02-10-2026). */
@@ -811,14 +812,9 @@ const CAMPI_FORM={
 let idx=0;               // carta salute corrente
 let daCorreggere=0;      // rientro da un campo mancante: si torna alla firma
 let fotoScelta=false;    // la cliente ha toccato la casella delle foto?
-let tornante=false;      // "sono gia' stato inciso qui"
 let pad=null;
 let firmaDati=null;      // le pennellate, al sicuro da ogni resize
 let inTransizione=false; // assorbe i tap rapidi durante l'uscita di una carta
-/* I campi che il backend ha chiesto e che il percorso "sono gia' stato inciso qui"
-   teneva nascosti: una volta rivelati diventano obbligatori anche qui, altrimenti
-   si torna alla firma con il campo ancora vuoto e il rifiuto si ripete uguale. */
-const richiestiDalBackend=new Set();
 const stato={};
 const risposte=new Set();
 
@@ -863,15 +859,8 @@ function mostra(id){
   window.scrollTo(0,0);
   aggiornaTeste();
 }
-function avvia(returning){
-  tornante=returning;
+function avvia(){
   daCorreggere=0;
-  richiestiDalBackend.clear();
-  el('campi-pieni').style.display=returning?'none':'block';
-  el('campo-nazionalita').style.display=returning?'none':'block';
-  el('sub-1').textContent=returning
-    ? 'Bastano nome e contatto: il resto è già nell\'archivio.'
-    : 'Il nome che entra nell\'archivio, e resta.';
   el('err-1').classList.remove('visibile');
   mostra('s-1');
 }
@@ -978,12 +967,18 @@ function segnaErrore(ids,idErr,testo){
   return false;
 }
 function validaUno(){
-  const ids=tornante
-    ? ['f-nome','f-cognome','f-cell']
-    : ['f-nome','f-cognome','f-nascita','f-luogo','f-indirizzo','f-comune','f-mail','f-cell','f-nazionalita'];
-  richiestiDalBackend.forEach(id=>{ if(ids.indexOf(id)<0) ids.push(id) });
+  const ids=['f-nome','f-cognome','f-nascita','f-luogo','f-indirizzo','f-comune','f-mail','f-cell','f-nazionalita'];
   if(!segnaErrore(ids,'err-1','Compila i campi segnati prima di proseguire.')) return false;
-  if((!tornante||richiestiDalBackend.has('f-nascita'))&&!dataPlausibile()){
+  const recapiti=[];
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v('f-mail'))) recapiti.push('email');
+  if(!/^\+?\d{6,15}$/.test(v('f-cell').replace(/[\s().-]/g,'').replace(/^(?:\+39|0039)/,''))) recapiti.push('cellulare');
+  if(recapiti.length){
+    const rientro=daCorreggere;
+    portaAiCampiMancanti(recapiti);
+    daCorreggere=rientro;
+    return false;
+  }
+  if(!dataPlausibile()){
     const e=el('f-nascita');
     e.classList.add('err'); e.setAttribute('aria-invalid','true');
     const err=el('err-1');
@@ -1069,17 +1064,12 @@ function portaAiCampiMancanti(campi){
   }
   noti.forEach(c=>{
     const e=el(CAMPI_FORM[c][0]); if(!e) return;
-    // un campo che il percorso "sono gia' stato inciso qui" tiene nascosto
-    // va mostrato: altrimenti l'errore nomina qualcosa che non c'e'
-    const blocco=e.closest('#campi-pieni,#campo-nazionalita');
-    if(blocco) blocco.style.display='block';
-    richiestiDalBackend.add(CAMPI_FORM[c][0]);
     e.classList.add('err'); e.setAttribute('aria-invalid','true');
   });
   daCorreggere=noti.length;
   mostra('s-1');
   const err=el('err-1');
-  err.innerHTML='Manca ancora: <strong>'+noti.map(c=>esc(CAMPI_FORM[c][1])).join(', ')+
+  err.innerHTML='Controlla: <strong>'+noti.map(c=>esc(CAMPI_FORM[c][1])).join(', ')+
     '</strong>. Compila e premi Continua: tornerai dritto alla firma, senza rifare nulla.'+
     '<span class="vai">Portami al primo &rarr;</span>';
   err.dataset.bersaglio=CAMPI_FORM[noti[0]][0];
@@ -1167,7 +1157,6 @@ function chiudiInformativa(){el('velo-informativa').classList.remove('visibile')
 function payload(){
   if(firmaDati&&firmaDati.length&&pad&&pad.isEmpty()) pad.fromData(firmaDati);
   const p={
-    token:TOKEN,
     id_invio:ID_INVIO,
     nome:v('f-nome'), cognome:v('f-cognome'),
     data_nascita:v('f-nascita'), luogo_nascita:v('f-luogo'),
@@ -1181,7 +1170,7 @@ function payload(){
     immagini_solo_opera:el('c-foto').checked?'SI':'NO',
     immagini_corpo_visibile:'NO',
     immagini_completa:'NO',
-    is_returning:tornante?'SI':'NO',
+    sito_web:v('sito-web'),
     firma_base64:firmaPresente()?pad.toDataURL('image/png'):''
   };
   CONDIZIONI.forEach(([k])=>p[k]=stato[k]?'SI':'NO');
@@ -1243,7 +1232,7 @@ async function sigilla(){
     const d=await inviaConRiprova();
     if(d.ok){ chiudi(); return; }
     braceAccesa(false);   // il bottone deve tornare: da qui si riprova
-    if(d.error==='Campi obbligatori mancanti'&&(d.campi||[]).length){
+    if(Array.isArray(d.campi)&&d.campi.length){
       portaAiCampiMancanti(d.campi);
       return;
     }
